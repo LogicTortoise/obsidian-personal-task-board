@@ -10,13 +10,21 @@
 
 ## 安装与首次使用
 
-1. 在 Obsidian 的「设置 → 核心插件」启用 **Bases**。插件界面和笔记字段目前使用中文。
+1. 在 Obsidian 的「设置 → 核心插件」启用 **Bases**。插件界面跟随 Obsidian 的语言设置。中文环境显示简体中文，其他语言显示英文。
 2. 从 [Releases](https://github.com/LogicTortoise/obsidian-personal-task-board/releases/latest) 下载 `personal-task-board.zip`，解压到库里的 `.obsidian/plugins/`。检查文件位置为 `.obsidian/plugins/personal-task-board/manifest.json`，同一目录下还有 `main.js` 和 `styles.css`。
 3. 重新加载 Obsidian，在「第三方插件」启用 **Personal Task Board**。
 4. 打开命令面板，搜索「**打开或创建任务看板**」。第一次运行会创建 `TaskBoard/Board.base` 和空的 `TaskBoard/Cards/`。再次运行会打开已有看板。
 5. 在顶部输入一句话，按回车即可存入收集箱。点右上角的「＋」，在项目列表末尾选「＋ 新建项目」，可以同时建立项目和第一步。
 
 想先试用？在一个**空白测试库**里，将 [示例目录](examples/TaskBoard) 整个复制到库根目录，打开 `TaskBoard/Board.base`。发布页的 `examples.zip` 已按这个结构打包。示例和空白看板共用同一路径，请勿覆盖已有文件。
+
+更改 Obsidian 语言并按提示重新加载后，看板、命令、菜单和弹窗会切换语言。原有视图名称、任务标题、笔记正文和自定义结果保持原样。两种界面共用相同的中文 YAML 字段和状态值，AI 和脚本可以继续使用同一套规则。
+
+## 今天的顺序和优先级
+
+「先做」放手头正在处理的任务，建议 1 件。「接下来」按拖动顺序排队，建议 3 件。「等待中」留给等回复或外部条件的事。这些数量只是建议，做完一件后由你决定下一件。
+
+**优先级用颜色标记重要程度，随时可以留空。** 例如，灯光调试很重要，但场地还没开放，可以标为高优先级并放到「等待中」，先校对展签。改颜色不会重排队列，拖动也不会改变优先级。
 
 ## 拖动时会发生什么
 

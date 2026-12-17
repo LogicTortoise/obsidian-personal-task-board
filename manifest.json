@@ -1,9 +1,9 @@
 {
   "id": "personal-task-board",
   "name": "Personal Task Board",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "minAppVersion": "1.10.0",
-  "description": "Plan across projects, drag tasks into a daily queue and manage dependencies in Bases. Chinese interface.",
+  "description": "Drag tasks into a daily queue, track progress and manage dependencies in Bases. Follows Obsidian’s language for Chinese and English.",
   "author": "LogicTortoise",
   "authorUrl": "https://github.com/LogicTortoise",
   "isDesktopOnly": false

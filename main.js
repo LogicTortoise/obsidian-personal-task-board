@@ -1,5 +1,65 @@
-const { Plugin, BasesView, Modal, Menu, Notice, parseYaml, stringifyYaml, setIcon } = require('obsidian')
+const {
+  Plugin,
+  BasesView,
+  Modal,
+  Menu,
+  Notice,
+  parseYaml,
+  stringifyYaml,
+  setIcon,
+  getLanguage,
+} = require('obsidian')
 const TYPE = 'personal-task-board'
+
+// Localize only interface text. Never use translated labels as YAML values,
+// task IDs, decision keys or sort keys.
+function ui(zh, en) {
+  return /^zh(?:[-_]|$)/i.test(getLanguage()) ? zh : en
+}
+const labels = new Map(
+  Object.entries({
+    先做: 'Now',
+    接下来: 'Next',
+    等待中: 'Waiting',
+    已完成: 'Completed',
+    高: 'High',
+    中: 'Medium',
+    低: 'Low',
+    未设: 'Unset',
+    不重复: 'Never',
+    每周: 'Weekly',
+    每月: 'Monthly',
+    项目: 'Project',
+    持续: 'Ongoing',
+    收集箱: 'Inbox',
+    工作: 'Work',
+    学习: 'Study',
+    生活: 'Life',
+    继续下一步: 'Continue',
+    到此结束: 'Stop here',
+  }),
+)
+function label(key) {
+  return ui(key, labels.get(key) ?? key)
+}
+function priorityLabel(key) {
+  return ui(
+    key === '未设' ? key : key + '优先级',
+    key === '未设' ? 'No priority' : label(key) + ' priority',
+  )
+}
+function outcome(task, value) {
+  return task.批次 && ['继续下一步', '到此结束'].includes(value) ? label(value) : value
+}
+
+function areaKey(text) {
+  return [INBOX, ...areas].find((key) => areaLabel(key) === text) ?? text
+}
+
+function areaLabel(area) {
+  return area === INBOX || areas.includes(area) ? label(area) : area
+}
+
 const DIR = 'TaskBoard/Cards/'
 const BASE_PATH = 'TaskBoard/Board.base'
 const BASE_SOURCE = `filters:
@@ -8,9 +68,9 @@ const BASE_SOURCE = `filters:
     - file.ext == "md"
 views:
   - type: personal-task-board
-    name: 任务看板
+    name: ${ui('任务看板', 'Task board')}
   - type: table
-    name: 全部任务
+    name: ${ui('全部任务', 'All tasks')}
     filters:
       and:
         - note.类型 == "任务"
@@ -31,14 +91,15 @@ views:
         direction: ASC
 `
 const CARD_FOOTER =
-  /^(?:\[\[TaskBoard\/Cards\/[^\n]+?\]\] · )?\[\[TaskBoard\/Board\.base\|返回任务看板\]\]$/m
+  /^(?:\[\[TaskBoard\/Cards\/[^\n]+?\]\] · )?\[\[TaskBoard\/Board\.base\|(?:返回任务看板|Back to board)\]\]$/m
 
 async function openBoard(app) {
   const { vault, workspace } = app
   for (const folder of ['TaskBoard', DIR.slice(0, -1)]) {
     const current = vault.getAbstractFileByPath(folder)
     if (!current) await vault.createFolder(folder)
-    else if (!current.children) throw Error(folder + ' 已被同名文件占用')
+    else if (!current.children)
+      throw Error(folder + ui(' 已被同名文件占用', ' is already used by a file'))
   }
   if (!vault.getAbstractFileByPath(BASE_PATH)) await vault.create(BASE_PATH, BASE_SOURCE)
   await workspace.openLinkText(BASE_PATH, '')
@@ -61,13 +122,19 @@ const poolOrder = by('池序'),
 function insertRank(items, task, target, after, key) {
   const rest = items.filter((t) => t !== task)
   const index = target ? rest.indexOf(target) + Number(after) : rest.length
-  if (index < 0) throw Error('顺序有变化，请重新拖动')
+  if (index < 0) throw Error(ui('顺序有变化，请重新拖动', 'The order changed. Drag the card again.'))
   const left = rest[index - 1]?.[key],
     right = rest[index]?.[key]
   if (left == null) return right == null ? 100 : right - 100
   if (right == null) return left + 100
   const rank = (left + right) / 2
-  if (!(left < rank && rank < right)) throw Error('相邻顺序值重复，请在卡片里调整顺序数字')
+  if (!(left < rank && rank < right))
+    throw Error(
+      ui(
+        '相邻顺序值重复，请在卡片里调整顺序数字',
+        'Two cards have the same rank. Edit their order values in the notes.',
+      ),
+    )
   return rank
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
@@ -100,7 +167,10 @@ function sequence(tasks, from, state) {
     seen = new Set(chain)
   while (before.has(chain[0])) {
     const t = before.get(chain[0])
-    if (seen.has(t)) throw Error('存在循环依赖，请先编辑前置任务')
+    if (seen.has(t))
+      throw Error(
+        ui('存在循环依赖，请先编辑前置任务', 'Circular dependency. Edit the prerequisites first.'),
+      )
     seen.add(t)
     chain.unshift(t)
   }
@@ -117,7 +187,10 @@ function ordered(items, changes) {
     visiting = new Set()
   function visit(t) {
     if (done.has(t)) return
-    if (visiting.has(t)) throw Error('两张卡会互相等待，未修改依赖')
+    if (visiting.has(t))
+      throw Error(
+        ui('两张卡会互相等待，未修改依赖', 'These tasks would depend on each other. No changes made.'),
+      )
     visiting.add(t)
     for (const id of edges({ ...t, ...changes.get(t) })) if (map.has(id)) visit(map.get(id))
     visiting.delete(t)
@@ -143,11 +216,21 @@ function dependencyChanges(tasks, items, from, target, after, state) {
     const ids = list(original.前置).map((id) => slots.get(id) || id)
     if (same(ids, list(t.前置))) continue
     if (t.状态 === DONE || state(t).skip || t.所属 !== from.所属)
-      throw Error('此次换序会影响已结束或其他项目的步骤，请单独编辑前置')
+      throw Error(
+        ui(
+          '此次换序会影响已结束或其他项目的步骤，请单独编辑前置',
+          'This would affect a finished step or another project. Edit prerequisites directly.',
+        ),
+      )
     changes.set(t, { 前置: ids.length ? ids : null })
   }
   if (ordered(next, changes).some((t, i) => t !== next[i]))
-    throw Error('不能跨过分支或多项前置。点「前置」可单独调整')
+    throw Error(
+      ui(
+        '不能跨过分支或多项前置。点「前置」可单独调整',
+        'This move crosses a branch or a join. Click Prerequisites to edit the links.',
+      ),
+    )
   changes.set(from, { ...changes.get(from), 池序: insertRank(items, from, target, after, '池序') })
   // Save each newly unlocked predecessor before tasks that refer to it.
   return new Map(next.filter((t) => changes.has(t)).map((t) => [t, changes.get(t)]))
@@ -159,13 +242,20 @@ function resolve(tasks) {
     cache = new Map()
   function visit(t, stack = new Set()) {
     if (cache.has(t)) return cache.get(t)
-    if (!t || stack.has(t)) return { why: t ? '依赖循环' : '前置卡缺失' }
+    if (!t || stack.has(t))
+      return {
+        why: t ? ui('依赖循环', 'Circular dependency') : ui('前置卡缺失', 'Missing prerequisite'),
+      }
     const path = new Set(stack).add(t)
     let result = {}
     if (t.条件) {
       const gate = map.get(t.条件)
       if (!gate || !visit(gate, path).done || !gate.结果)
-        result.why = '待确认 · ' + list(t.取值).join(' / ')
+        result.why =
+          ui('待确认 · ', 'Pending result · ') +
+          list(t.取值)
+            .map((v) => outcome(t, v))
+            .join(' / ')
       else if (!list(t.取值).includes(gate.结果)) result.skip = true
     }
     if (!result.skip && !result.why) {
@@ -173,7 +263,9 @@ function resolve(tasks) {
         const parent = map.get(id),
           state = visit(parent, path)
         if (!state.done && !state.skip) {
-          result.why = parent ? '先完成 · ' + parent.标题 : '缺少前置卡 · ' + id
+          result.why = parent
+            ? ui('先完成 · ', 'Finish first · ') + parent.标题
+            : ui('缺少前置卡 · ', 'Missing prerequisite · ') + id
           break
         }
       }
@@ -266,16 +358,13 @@ function progress(t) {
   if (t.状态 === DONE) return 100
   return Math.min(99, Math.max(0, Math.round(Number(t.进度) || 0)))
 }
+function boardLink() {
+  return '[[TaskBoard/Board.base|' + ui('返回任务看板', 'Back to board') + ']]'
+}
 function serialise(data, parent, body) {
   const link = parent ? '[[' + parent.file.path.slice(0, -3) + '|' + parent.标题 + ']] · ' : ''
   return (
-    '---\n' +
-    stringifyYaml(data).trimEnd() +
-    '\n---\n\n' +
-    body +
-    '\n\n' +
-    link +
-    '[[TaskBoard/Board.base|返回任务看板]]\n'
+    '---\n' + stringifyYaml(data).trimEnd() + '\n---\n\n' + body + '\n\n' + link + boardLink() + '\n'
   )
 }
 function noteName(title) {
@@ -283,7 +372,7 @@ function noteName(title) {
     .replace(/[\\/:*?"<>|#^[\]]/g, ' ')
     .trim()
     .slice(0, 80)
-  if (!name || name.startsWith('.')) throw Error('请换一个文件名')
+  if (!name || name.startsWith('.')) throw Error(ui('请换一个文件名', 'Choose a different file name.'))
   return name
 }
 // Only inspect card notes. A fixed series+period key makes concurrent views idempotent.
@@ -302,7 +391,7 @@ async function checkCycles(app, now = new Date()) {
     const previous = series.sort((a, b) => String(b.期次).localeCompare(String(a.期次)))[0]
     const group = notes.find((t) => t.编号 === previous.所属)
     if (paused(group, dateKey(now)) || (!group && !previous.所属?.startsWith('solo:'))) continue
-    const stamp = cycle === '每周' ? period + ' 起' : period.slice(0, 7)
+    const stamp = cycle === '每周' ? ui(period + ' 起', 'Week of ' + period) : period.slice(0, 7)
     const title = (root.周期名称 || root.标题) + ' · ' + stamp
     const id = root.编号 + '-' + period
     const path = DIR + noteName(title).slice(0, 55) + ' · ' + noteName(id).slice(-48) + '.md'
@@ -344,9 +433,14 @@ function parseSteps(value, optional) {
         .filter(Boolean),
     )
     .filter((r) => r.length)
-  if (!rows.length) throw Error('先写一个步骤')
+  if (!rows.length) throw Error(ui('先写一个步骤', 'Enter at least one step.'))
   if (optional && (rows.length < 2 || rows.at(-2).length !== 1))
-    throw Error('可选末步之前需要一项独立的判断步骤')
+    throw Error(
+      ui(
+        '可选末步之前需要一项独立的判断步骤',
+        'The row before an optional final step must contain a single decision.',
+      ),
+    )
   return rows
 }
 
@@ -398,7 +492,10 @@ class TaskBoard extends BasesView {
     const meter = el(box, 'progress', 'tb-meter')
     meter.max = 100
     meter.value = value
-    meter.title = '项目进度 ' + value + '% · 各步骤等权，跳过项不计入'
+    meter.title =
+      ui('项目进度 ', 'Project progress ') +
+      value +
+      ui('% · 各步骤等权，跳过项不计入', '% · Equal weight per step, skipped steps excluded')
     meter.setAttribute('aria-label', meter.title)
   }
   taskMeter(e, t, editable = true) {
@@ -422,8 +519,8 @@ class TaskBoard extends BasesView {
     slider.max = '100'
     slider.step = '1'
     slider.value = start
-    slider.setAttribute('aria-label', '调整进度 · ' + t.标题)
-    slider.title = '拖动记录进度，拖回 0 隐藏'
+    slider.setAttribute('aria-label', ui('调整进度 · ', 'Adjust progress · ') + t.标题)
+    slider.title = ui('拖动记录进度，拖回 0 隐藏', 'Drag to set progress. Drag back to 0 to hide.')
     slider.onpointerdown = (ev) => {
       ev.stopPropagation()
       this.adjusting = slider
@@ -454,18 +551,19 @@ class TaskBoard extends BasesView {
     track.ondblclick = (ev) => ev.stopPropagation()
   }
   progressDialog(t) {
-    dialog(this.app, '记录进度 · ' + t.标题, (p, close) => {
-      const slider = field(p, '当前进度', null, String(progress(t)))
+    dialog(this.app, ui('记录进度 · ', 'Set progress · ') + t.标题, (p, close) => {
+      const slider = field(p, ui('当前进度', 'Current progress'), null, String(progress(t)))
       slider.type = 'range'
       slider.min = 0
       slider.max = 100
       slider.step = 1
       const label = el(p, 'p')
       slider.oninput = () => {
-        label.textContent = slider.value + '%' + (slider.value === '100' ? ' · 完成任务' : '')
+        label.textContent =
+          slider.value + '%' + (slider.value === '100' ? ui(' · 完成任务', ' · Complete task') : '')
       }
       slider.oninput()
-      submit(p, '保存', async () => {
+      submit(p, ui('保存', 'Save'), async () => {
         const n = Number(slider.value)
         if (n === 100) {
           close()
@@ -474,7 +572,7 @@ class TaskBoard extends BasesView {
         await this.patch(t, { 进度: n || null })
         close()
       })
-      btn(p, '清除进度', async () => {
+      btn(p, ui('清除进度', 'Clear progress'), async () => {
         await this.patch(t, { 进度: null })
         close()
       })
@@ -483,34 +581,46 @@ class TaskBoard extends BasesView {
   async pauseProject(g, until) {
     if (until === null) {
       await this.patch(g, { 暂缓至: null })
-      new Notice('已恢复到任务池')
+      new Notice(ui('已恢复到任务池', 'Restored to the pool'))
       return
     }
     if (until !== FOREVER && (!until || until <= dateKey(new Date())))
-      throw Error('请选择今天之后的日期')
+      throw Error(ui('请选择今天之后的日期', 'Choose a date after today.'))
     const changes = new Map()
     for (const t of this.childrenOf(g))
       if (lanes.includes(t.状态)) changes.set(t, { 状态: POOL, 执行序: null })
     changes.set(g, { 暂缓至: until })
-    await this.saveLinks(changes, false, '已暂缓，任务保留在原项目')
+    await this.saveLinks(
+      changes,
+      false,
+      ui('已暂缓，任务保留在原项目', 'Project snoozed. Tasks stay in the project.'),
+    )
     this.fold(g, true)
     this.render()
   }
   pauseDialog(g) {
-    dialog(this.app, '暂缓 · ' + g.标题, (p, close) => {
-      el(p, 'p', '', '项目会收起，今日执行中的卡片退回任务池。到期后重新显示，等你安排。')
+    dialog(this.app, ui('暂缓 · ', 'Snooze · ') + g.标题, (p, close) => {
+      el(
+        p,
+        'p',
+        '',
+        ui(
+          '项目会收起，今日执行中的卡片退回任务池。到期后重新显示，等你安排。',
+          'The project will collapse and its tasks will leave Today. Schedule them again when the project resumes.',
+        ),
+      )
       const now = new Date()
       const apply = async (date) => {
         await this.pauseProject(g, date)
         close()
       }
-      btn(p, '一周', () => apply(dateAhead(now, 0, 7)))
-      btn(p, '一个月', () => apply(dateAhead(now, 1, 0)))
-      btn(p, '无限期', () => apply(FOREVER))
-      const date = field(p, '或选择恢复日期')
+      btn(p, ui('一周', 'One week'), () => apply(dateAhead(now, 0, 7)))
+      btn(p, ui('一个月', 'One month'), () => apply(dateAhead(now, 1, 0)))
+      btn(p, ui('无限期', 'Indefinitely'), () => apply(FOREVER))
+      const date = field(p, ui('或选择恢复日期', 'Or choose a return date'))
       date.type = 'date'
       date.min = dateAhead(now, 0, 1)
-      submit(p, '按日期暂缓', () => apply(date.value))
+      submit(p, ui('按日期暂缓', 'Snooze until date'), () => apply(date.value))
     })
   }
   projectMenu(g, ev) {
@@ -519,30 +629,51 @@ class TaskBoard extends BasesView {
     const menu = new Menu()
     const action = (name, icon, fn) =>
       menu.addItem((item) => item.setTitle(name).setIcon(icon).onClick(run(fn)))
-    if (paused(g)) action('恢复到任务池', 'play', () => this.pauseProject(g, null))
+    if (paused(g))
+      action(ui('恢复到任务池', 'Restore to pool'), 'play', () => this.pauseProject(g, null))
     else {
-      action('添加单个任务', 'plus', () => this.add(g))
-      if (g.步骤模板) action('按模板新建一次', 'copy-plus', () => this.startRun(g))
-      action(g.步骤模板 ? '编辑步骤模板' : '设置步骤模板', 'list-tree', () => this.templateDialog(g))
-      action('暂缓项目', 'pause', () => this.pauseDialog(g))
+      action(ui('添加单个任务', 'Add a task'), 'plus', () => this.add(g))
+      if (g.步骤模板)
+        action(ui('按模板新建一次', 'Start from template'), 'copy-plus', () => this.startRun(g))
+      action(
+        g.步骤模板
+          ? ui('编辑步骤模板', 'Edit step template')
+          : ui('设置步骤模板', 'Set up step template'),
+        'list-tree',
+        () => this.templateDialog(g),
+      )
+      action(ui('暂缓项目', 'Snooze project'), 'pause', () => this.pauseDialog(g))
     }
-    action('打开项目笔记', 'file-text', () => this.openNote(g))
+    action(ui('打开项目笔记', 'Open project note'), 'file-text', () => this.openNote(g))
     menu.showAtMouseEvent(ev)
   }
   repeatDialog(t) {
     const root = t.系列 ? this.tasks.find((x) => x.编号 === t.系列) : t
-    if (!root) throw Error('重复任务的起始卡缺失')
-    dialog(this.app, '周期设置 · ' + root.标题, (p, close) => {
+    if (!root) throw Error(ui('重复任务的起始卡缺失', 'The original recurring task is missing.'))
+    dialog(this.app, ui('周期设置 · ', 'Recurrence · ') + root.标题, (p, close) => {
       const cycle = field(
         p,
-        '重复',
-        ['不重复', '每周', '每月'].map((x) => [x, x]),
+        ui('重复', 'Repeat'),
+        ['不重复', '每周', '每月'].map((x) => [x, label(x)]),
         root.重复 || '不重复',
       )
-      const title = field(p, '新一期名称', null, root.周期名称 || root.标题)
-      const body = textField(p, '新一期的空白模板', root.周期正文)
-      el(p, 'p', '', '每周一或每月 1 日检查。上一期未完成时不重复创建，不补历史欠账。')
-      submit(p, '保存', async () => {
+      const title = field(
+        p,
+        ui('新一期名称', 'Title for future tasks'),
+        null,
+        root.周期名称 || root.标题,
+      )
+      const body = textField(p, ui('新一期的空白模板', 'Note template for future tasks'), root.周期正文)
+      el(
+        p,
+        'p',
+        '',
+        ui(
+          '每周一或每月 1 日检查。上一期未完成时不重复创建，不补历史欠账。',
+          'Checks on Mondays or the first of each month. Unfinished tasks prevent duplicates. Missed periods are skipped.',
+        ),
+      )
+      submit(p, ui('保存', 'Save'), async () => {
         const freq = cycle.value === '不重复' ? null : cycle.value
         const period = freq ? (root.重复 === freq && root.期次) || periodOf(new Date(), freq) : root.期次
         await this.patch(root, {
@@ -556,14 +687,29 @@ class TaskBoard extends BasesView {
     })
   }
   templateDialog(g) {
-    dialog(this.app, '步骤模板 · ' + g.标题, (p, close) => {
-      const input = textField(p, '每行一步，同一行用 | 隔开可并行的任务', list(g.步骤模板).join('\n'))
+    dialog(this.app, ui('步骤模板 · ', 'Step template · ') + g.标题, (p, close) => {
+      const input = textField(
+        p,
+        ui(
+          '每行一步，同一行用 | 隔开可并行的任务',
+          'One step per line. Separate parallel tasks with | on the same line.',
+        ),
+        list(g.步骤模板).join('\n'),
+      )
       const row = el(p, 'label', 'tb-dep-row')
       const optional = el(row, 'input')
       optional.type = 'checkbox'
       optional.checked = !!g.可选末步
-      el(row, 'span', '', '完成倒数第二步时，决定是否执行最后一步')
-      submit(p, '保存模板', async () => {
+      el(
+        row,
+        'span',
+        '',
+        ui(
+          '完成倒数第二步时，决定是否执行最后一步',
+          'Decide whether to do the last step when finishing the one before it',
+        ),
+      )
+      submit(p, ui('保存模板', 'Save template'), async () => {
         const rows = parseSteps(input.value, optional.checked)
         await this.patch(g, {
           步骤模板: rows.map((r) => r.join(' | ')),
@@ -572,40 +718,47 @@ class TaskBoard extends BasesView {
         close()
       })
       if (g.步骤模板)
-        btn(p, '取消模板，保留已有任务', async () => {
+        btn(p, ui('取消模板，保留已有任务', 'Remove template and keep existing tasks'), async () => {
           await this.patch(g, { 步骤模板: null, 可选末步: null })
           close()
         })
     })
   }
   startRun(g) {
-    dialog(this.app, '新一次 · ' + g.标题, (p, close) => {
-      const title = field(p, '本次名称')
-      const input = textField(p, '本次步骤 · 可临时修改，同行用 | 表示并行', list(g.步骤模板).join('\n'))
+    dialog(this.app, ui('新一次 · ', 'New run · ') + g.标题, (p, close) => {
+      const title = field(p, ui('本次名称', 'Run name'))
+      const input = textField(
+        p,
+        ui(
+          '本次步骤 · 可临时修改，同行用 | 表示并行',
+          'Edit steps for this run only. Use | for parallel tasks.',
+        ),
+        list(g.步骤模板).join('\n'),
+      )
       const row = el(p, 'label', 'tb-dep-row')
       const optional = el(row, 'input')
       optional.type = 'checkbox'
       optional.checked = !!g.可选末步
-      el(row, 'span', '', '最后一步按结果决定')
+      el(row, 'span', '', ui('最后一步按结果决定', 'Make the final step conditional'))
       const priority = field(
         p,
-        '优先级',
-        levels.map((x) => [x, x]),
+        ui('优先级', 'Priority'),
+        levels.map((x) => [x, label(x)]),
         '未设',
       )
-      submit(p, '创建这一次', async () => {
+      submit(p, ui('创建这一次', 'Create run'), async () => {
         await this.createRun(g, title.value.trim(), input.value, optional.checked, priority.value)
         close()
       })
-      btn(p, '只加一张卡', () => {
+      btn(p, ui('只加一张卡', 'Add a single task'), () => {
         close()
         this.add(g)
       })
     })
   }
   async createRun(g, title, source, optional, priority) {
-    if (!title) throw Error('先填写本次名称')
-    if (paused(g)) throw Error('项目已暂缓')
+    if (!title) throw Error(ui('先填写本次名称', 'Enter a name for this run.'))
+    if (paused(g)) throw Error(ui('项目已暂缓', 'Project snoozed'))
     const steps = parseSteps(source, optional)
     const batch = crypto.randomUUID()
     let rank = insertRank(this.childrenOf(g), null, null, false, '池序'),
@@ -649,13 +802,13 @@ class TaskBoard extends BasesView {
     }
     this.fold(g, false)
     this.render()
-    new Notice('已创建 ' + made.length + ' 个步骤')
+    new Notice(ui(`已创建 ${made.length} 个步骤`, `Steps created · ${made.length}`))
   }
   owner(id) {
     return this.groups.find((g) => g.编号 === id)
   }
   solo(area) {
-    return { 编号: 'solo:' + area, 标题: '独立任务', 领域: area, solo: true }
+    return { 编号: 'solo:' + area, 标题: ui('独立任务', 'Standalone tasks'), 领域: area, solo: true }
   }
   ready(t) {
     const s = this.state(t)
@@ -677,8 +830,11 @@ class TaskBoard extends BasesView {
     const form = el(bar, 'form', 'tb-capture')
     const input = el(form, 'input')
     input.type = 'text'
-    input.placeholder = '随手记一件事，回车放入收集箱'
-    input.setAttribute('aria-label', '快速收集')
+    input.placeholder = ui(
+      '随手记一件事，回车放入收集箱',
+      'Type a task and press Enter to add it to Inbox',
+    )
+    input.setAttribute('aria-label', ui('快速收集', 'Quick capture'))
     input.value = this.draft || ''
     input.oninput = () => {
       this.draft = input.value
@@ -690,11 +846,16 @@ class TaskBoard extends BasesView {
         form.requestSubmit()
       }
     }
-    const send = btn(form, '放入收集箱', () => form.requestSubmit(), 'corner-down-left')
+    const send = btn(
+      form,
+      ui('放入收集箱', 'Add to Inbox'),
+      () => form.requestSubmit(),
+      'corner-down-left',
+    )
     const inbox = this.tasks.filter((t) => t.领域 === INBOX && t.状态 === POOL)
     btn(
       form,
-      '收集箱 ' + inbox.length,
+      ui('收集箱 ', 'Inbox ') + inbox.length,
       () => {
         this.tab = 1
         this.render(true)
@@ -720,7 +881,7 @@ class TaskBoard extends BasesView {
           池序: insertRank(this.childrenOf(g), null, null, false, '池序'),
         })
         this.draft = ''
-        new Notice('已放入收集箱', 1600)
+        new Notice(ui('已放入收集箱', 'Added to Inbox'), 1600)
       } finally {
         this.capturing = false
         send.disabled = input.disabled = false
@@ -737,7 +898,7 @@ class TaskBoard extends BasesView {
     for (const name of levels)
       menu.addItem((item) =>
         item
-          .setTitle(name === '未设' ? name : name + '优先级')
+          .setTitle(priorityLabel(name))
           .setChecked(name === this.priority(t))
           .onClick(run(() => this.patch(t, { 优先级: name }))),
       )
@@ -764,7 +925,7 @@ class TaskBoard extends BasesView {
       const input = el(row, 'input', 'tb-rename')
       input.value = t.标题
       title.replaceWith(input)
-      input.setAttribute('aria-label', '修改任务标题')
+      input.setAttribute('aria-label', ui('修改任务标题', 'Rename task'))
       let ended = false
       const end = run(async (save) => {
         if (ended) return
@@ -787,15 +948,23 @@ class TaskBoard extends BasesView {
     }
   }
   relocateDialog(t) {
-    dialog(this.app, '移动到项目或领域', (p, close) => {
+    dialog(this.app, ui('移动到项目或领域', 'Move to project or area'), (p, close) => {
       const choice = field(
         p,
-        '目标',
-        this.groups.map((g) => [g.编号, g.领域 + ' / ' + g.标题]),
+        ui('目标', 'Destination'),
+        this.groups.map((g) => [g.编号, areaLabel(g.领域) + ' / ' + g.标题]),
         t.所属,
       )
-      el(p, 'p', '', '保留优先级、前置关系和今日安排。移出原项目后清除原阶段。')
-      submit(p, '移动', async () => {
+      el(
+        p,
+        'p',
+        '',
+        ui(
+          '保留优先级、前置关系和今日安排。移出原项目后清除原阶段。',
+          "Priority, prerequisites and today's schedule stay the same. Moving out of the project clears the phase.",
+        ),
+      )
+      submit(p, ui('移动', 'Move'), async () => {
         await this.relocate(t, this.owner(choice.value))
         close()
       })
@@ -803,29 +972,31 @@ class TaskBoard extends BasesView {
   }
   async relocate(t, g) {
     if (!g || g.编号 === t.所属) return
-    if (paused(g)) throw Error('先恢复项目再移入任务')
+    if (paused(g))
+      throw Error(ui('先恢复项目再移入任务', 'Resume the project before moving tasks into it.'))
     const others = this.childrenOf(g)
     const children = others.filter((x) => edges(x).includes(t.编号))
     const rank = insertRank(others, t, children[0], false, '池序')
     await this.app.vault.process(t.file, (src) => {
       const match = src.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/)
-      if (!match) throw Error('缺少任务属性，已停止移动')
+      if (!match)
+        throw Error(ui('缺少任务属性，已停止移动', 'Task properties are missing. Move canceled.'))
       const fm = parseYaml(match[1])
-      if (fm.编号 !== t.编号 || fm.所属 !== t.所属) throw Error('任务已经移动过，请刷新')
+      if (fm.编号 !== t.编号 || fm.所属 !== t.所属)
+        throw Error(ui('任务已经移动过，请刷新', 'Task already moved. Refresh the board.'))
       Object.assign(fm, { 领域: g.领域, 所属: g.编号, 池序: rank })
       delete fm.阶段
       if (g.solo) delete fm.项目
       else fm.项目 = g.标题
       const footer =
-        (g.solo ? '' : '[[' + g.file.path.slice(0, -3) + '|' + g.标题 + ']] · ') +
-        '[[TaskBoard/Board.base|返回任务看板]]'
+        (g.solo ? '' : '[[' + g.file.path.slice(0, -3) + '|' + g.标题 + ']] · ') + boardLink()
       const body = src.slice(match[0].length).replace(CARD_FOOTER, () => footer)
       return '---\n' + stringifyYaml(fm).trimEnd() + '\n---\n' + body
     })
     this.fold(g, false)
     this.undoLinks = null
     this.render()
-    new Notice('已移到 ' + g.领域 + ' / ' + g.标题, 2200)
+    new Notice(ui('已移到 ', 'Moved to ') + areaLabel(g.领域) + ' / ' + g.标题, 2200)
   }
   async copyTask(t) {
     const g = this.owner(t.所属)
@@ -836,7 +1007,7 @@ class TaskBoard extends BasesView {
     const data = {
       类型: '任务',
       状态: POOL,
-      标题: t.标题 + '（副本）',
+      标题: t.标题 + ui('（副本）', ' (copy)'),
       领域: t.领域,
       所属: t.所属,
       优先级: this.priority(t),
@@ -846,19 +1017,30 @@ class TaskBoard extends BasesView {
       if (t[key] != null) data[key] = t[key]
     await this.create(data, g.solo ? null : g, body)
     this.fold(g, false)
-    new Notice('已复制到任务池')
+    new Notice(ui('已复制到任务池', 'Copied to the pool'))
   }
   removeTask(t) {
     if (t.重复 || this.tasks.some((x) => x.系列 === t.编号))
-      throw Error('这张卡保存着周期记录，请在周期设置中停用重复并保留原卡')
+      throw Error(
+        ui(
+          '这张卡保存着周期记录，请在周期设置中停用重复并保留原卡',
+          'This card stores the series history. Turn off recurrence and keep the original card.',
+        ),
+      )
     const dependents = this.tasks.filter((x) => edges(x).includes(t.编号))
-    if (dependents.length) throw Error('请先解除依赖 · ' + dependents.map((x) => x.标题).join('、'))
-    dialog(this.app, '删除任务', (p, close) => {
-      el(p, 'p', '', '将「' + t.标题 + '」的笔记移到回收站？')
-      btn(p, '取消', close)
-      submit(p, '移到回收站', async () => {
-        if (this.tasks.some((x) => edges(x).includes(t.编号))) throw Error('有其他任务依赖它')
-        if ((await this.app.fileManager.trashFile(t.file)) === false) throw Error('未能移到回收站')
+    if (dependents.length)
+      throw Error(
+        ui('请先解除依赖 · ', 'Remove these dependencies first · ') +
+          dependents.map((x) => x.标题).join(ui('、', ', ')),
+      )
+    dialog(this.app, ui('删除任务', 'Delete task'), (p, close) => {
+      el(p, 'p', '', ui(`将「${t.标题}」的笔记移到回收站？`, `Move the note “${t.标题}” to trash?`))
+      btn(p, ui('取消', 'Cancel'), close)
+      submit(p, ui('移到回收站', 'Move to trash'), async () => {
+        if (this.tasks.some((x) => edges(x).includes(t.编号)))
+          throw Error(ui('有其他任务依赖它', 'Other tasks depend on this one.'))
+        if ((await this.app.fileManager.trashFile(t.file)) === false)
+          throw Error(ui('未能移到回收站', 'Could not move the note to trash.'))
         this.undoLinks = null
         close()
       })
@@ -871,23 +1053,27 @@ class TaskBoard extends BasesView {
     const menu = new Menu()
     const option = (label, icon, fn) =>
       menu.addItem((item) => item.setTitle(label).setIcon(icon).onClick(run(fn)))
-    option('编辑任务与截止日期', 'calendar-days', () => this.edit(t))
-    if (this.ready(t)) option('调整进度', 'sliders-horizontal', () => this.progressDialog(t))
-    option('周期设置', 'repeat', () => this.repeatDialog(t))
-    option('打开任务笔记', 'file-text', () => this.openNote(t))
-    if (t.状态 !== DONE) option('修改前置任务', 'git-branch', () => this.editParents(t))
+    option(ui('编辑任务与截止日期', 'Edit task and due date'), 'calendar-days', () => this.edit(t))
+    if (this.ready(t))
+      option(ui('调整进度', 'Adjust progress'), 'sliders-horizontal', () => this.progressDialog(t))
+    option(ui('周期设置', 'Recurrence'), 'repeat', () => this.repeatDialog(t))
+    option(ui('打开任务笔记', 'Open task note'), 'file-text', () => this.openNote(t))
+    if (t.状态 !== DONE)
+      option(ui('修改前置任务', 'Edit prerequisites'), 'git-branch', () => this.editParents(t))
     menu.addSeparator()
     for (const name of levels)
       menu.addItem((item) =>
         item
-          .setTitle(name === '未设' ? '清除优先级' : name + '优先级')
+          .setTitle(name === '未设' ? ui('清除优先级', 'Clear priority') : priorityLabel(name))
           .setChecked(name === this.priority(t))
           .onClick(run(() => this.patch(t, { 优先级: name }))),
       )
     menu.addSeparator()
-    option('复制到任务池', 'copy', () => this.copyTask(t))
-    option('移动到项目或领域', 'folder-input', () => this.relocateDialog(t))
-    option('删除任务', 'trash-2', () => this.removeTask(t))
+    option(ui('复制到任务池', 'Copy to pool'), 'copy', () => this.copyTask(t))
+    option(ui('移动到项目或领域', 'Move to project or area'), 'folder-input', () =>
+      this.relocateDialog(t),
+    )
+    option(ui('删除任务', 'Delete task'), 'trash-2', () => this.removeTask(t))
     menu.showAtMouseEvent(ev)
   }
   watchEdge(ev) {
@@ -914,11 +1100,22 @@ class TaskBoard extends BasesView {
         box,
         'div',
         'tb-summary',
-        num < items.length ? '等待前置条件' : ongoing ? '可新增下一次' : '已完成',
+        num < items.length
+          ? ui('等待前置条件', 'Waiting for prerequisites')
+          : ongoing
+            ? ui('可新增下一次', 'Ready for a new run')
+            : label(DONE),
       )
       return
     }
-    el(box, 'div', 'tb-summary', ready.length > 1 ? '可并行 · ' + ready.length + ' 项' : '下一步')
+    el(
+      box,
+      'div',
+      'tb-summary',
+      ready.length > 1
+        ? ui(`可并行 · ${ready.length} 项`, `Ready in parallel · ${ready.length}`)
+        : ui('下一步', 'Next step'),
+    )
     for (const t of ready.slice(0, 2)) {
       const b = btn(
         box,
@@ -932,14 +1129,15 @@ class TaskBoard extends BasesView {
       )
       b.dataset.priority = this.priority(t)
       if (progress(t)) this.taskMeter(b, t, false)
-      b.title = this.priority(t) + ' · ' + t.标题 + ' · 点击展开'
+      b.title =
+        priorityLabel(this.priority(t)) + ' · ' + t.标题 + ui(' · 点击展开', ' · Click to expand')
       b.oncontextmenu = (ev) => this.context(t, ev)
       this.drag(b, t, 'child-' + t.所属)
     }
     if (ready.length > 2)
       btn(
         box,
-        '另有 ' + (ready.length - 2) + ' 项可做',
+        ui(`另有 ${ready.length - 2} 项可做`, `${ready.length - 2} more ready`),
         () => {
           this.fold(g, false)
           this.render()
@@ -956,8 +1154,15 @@ class TaskBoard extends BasesView {
     if (!choices.length) return
     const box = el(bar, 'div', 'tb-follow')
     const head = el(box, 'div', 'tb-follow-header')
-    el(head, 'strong', '', choices.length > 1 ? '已解锁，可并行' : '已解锁下一步')
-    btn(head, '暂时不做', () => {
+    el(
+      head,
+      'strong',
+      '',
+      choices.length > 1
+        ? ui('已解锁，可并行', 'Ready in parallel')
+        : ui('已解锁下一步', 'Next step ready'),
+    )
+    btn(head, ui('暂时不做', 'Later'), () => {
       this.follow = null
       box.remove()
     })
@@ -966,7 +1171,7 @@ class TaskBoard extends BasesView {
       el(row, 'span', '', t.标题)
       btn(
         row,
-        '加入接下来',
+        ui('加入接下来', 'Add to Next'),
         async () => {
           await this.schedule(t, '接下来')
         },
@@ -984,7 +1189,12 @@ class TaskBoard extends BasesView {
         ? ['前置', '所属', '阶段', '池序', '条件', '取值', '状态', '选项', ...Object.keys(changes)]
         : Object.keys(changes)
       if (f.编号 !== t.编号 || keys.some((k) => !same(f[k], t[k])))
-        throw Error('这张卡刚被修改，请按最新内容再试一次')
+        throw Error(
+          ui(
+            '这张卡刚被修改，请按最新内容再试一次',
+            'This card changed. Check the latest version and try again.',
+          ),
+        )
       for (const [k, v] of Object.entries(changes)) {
         if (v == null) delete f[k]
         else f[k] = v
@@ -993,7 +1203,7 @@ class TaskBoard extends BasesView {
   }
   async create(data, parent, body = '') {
     const title = data.标题.trim()
-    if (!title) throw Error('请填写名称')
+    if (!title) throw Error(ui('请填写名称', 'Enter a name.'))
     const name = noteName(title)
     let path = DIR + name + '.md',
       n = 1
@@ -1003,101 +1213,119 @@ class TaskBoard extends BasesView {
     return { 编号, file: { path } }
   }
   add(parent, area = INBOX) {
-    dialog(this.app, parent ? '新增 · ' + parent.标题 : '新增任务', (p, close) => {
-      const name = field(p, '任务名称')
-      const project = field(
-        p,
-        '项目或独立任务',
-        [...this.groups.map((o) => [o.编号, o.领域 + ' / ' + o.标题]), ['new', '＋ 新建项目']],
-        parent?.编号 || this.solo(area).编号,
-      )
-      const more = el(p, 'div')
-      const group = field(more, '项目名称')
-      const domain = field(more, '领域', null, area === INBOX ? '工作' : area)
-      const kind = field(
-        more,
-        '项目类型',
-        ['项目', '持续'].map((x) => [x, x]),
-        '项目',
-      )
-      const priority = field(
-        p,
-        '优先级',
-        levels.map((x) => [x, x]),
-        '未设',
-      )
-      const repeat = field(
-        p,
-        '周期',
-        ['不重复', '每周', '每月'].map((x) => [x, x]),
-        '不重复',
-      )
-      const dep = el(p, 'div', 'tb-deps')
-      const sync = () => {
-        more.hidden = project.value !== 'new'
-        dep.replaceChildren()
-        const choices = this.tasks.filter(
-          (t) => t.所属 === project.value && !this.state(t).skip && !this.state(t).done,
+    dialog(
+      this.app,
+      parent ? ui('新增 · ', 'Add to · ') + parent.标题 : ui('新增任务', 'New task'),
+      (p, close) => {
+        const name = field(p, ui('任务名称', 'Task name'))
+        const project = field(
+          p,
+          ui('项目或独立任务', 'Project or standalone task'),
+          [
+            ...this.groups.map((o) => [o.编号, areaLabel(o.领域) + ' / ' + o.标题]),
+            ['new', ui('＋ 新建项目', '＋ New project')],
+          ],
+          parent?.编号 || this.solo(area).编号,
         )
-        if (choices.length) el(dep, 'div', 'tb-category', '前置任务 · 可多选，留空可并行')
-        for (const t of choices) {
-          const row = el(dep, 'label', 'tb-dep-row')
-          const input = el(row, 'input')
-          input.type = 'checkbox'
-          input.value = t.编号
-          el(row, 'span', '', t.标题)
-        }
-      }
-      project.onchange = sync
-      sync()
-      const date = field(p, '截止日期（可留空）')
-      date.type = 'date'
-      submit(p, '加入任务池', async () => {
-        if (!name.value.trim()) throw Error('请填写任务名称')
-        let owner = this.owner(project.value)
-        if (!owner) {
-          if (!domain.value.trim() || !group.value.trim()) throw Error('请填写领域和项目名称')
-          owner = {
-            类型: kind.value,
-            标题: group.value.trim(),
-            领域: domain.value.trim(),
-            池序: insertRank(this.projects, null, null, false, '池序'),
+        const more = el(p, 'div')
+        const group = field(more, ui('项目名称', 'Project name'))
+        const domain = field(more, ui('领域', 'Area'), null, areaLabel(area === INBOX ? '工作' : area))
+        const kind = field(
+          more,
+          ui('项目类型', 'Project type'),
+          ['项目', '持续'].map((x) => [x, label(x)]),
+          '项目',
+        )
+        const priority = field(
+          p,
+          ui('优先级', 'Priority'),
+          levels.map((x) => [x, label(x)]),
+          '未设',
+        )
+        const repeat = field(
+          p,
+          ui('周期', 'Recurrence'),
+          ['不重复', '每周', '每月'].map((x) => [x, label(x)]),
+          '不重复',
+        )
+        const dep = el(p, 'div', 'tb-deps')
+        const sync = () => {
+          more.hidden = project.value !== 'new'
+          dep.replaceChildren()
+          const choices = this.tasks.filter(
+            (t) => t.所属 === project.value && !this.state(t).skip && !this.state(t).done,
+          )
+          if (choices.length)
+            el(
+              dep,
+              'div',
+              'tb-category',
+              ui(
+                '前置任务 · 可多选，留空可并行',
+                'Choose prerequisites or leave blank to work in parallel.',
+              ),
+            )
+          for (const t of choices) {
+            const row = el(dep, 'label', 'tb-dep-row')
+            const input = el(row, 'input')
+            input.type = 'checkbox'
+            input.value = t.编号
+            el(row, 'span', '', t.标题)
           }
-          Object.assign(owner, await this.create(owner))
         }
-        if (paused(owner)) throw Error('请先恢复这个项目')
-        const data = {
-          类型: '任务',
-          标题: name.value,
-          优先级: priority.value,
-          所属: owner.编号,
-          领域: owner.领域,
-          状态: POOL,
-          池序: insertRank(this.childrenOf(owner), null, null, false, '池序'),
-        }
-        if (!owner.solo) data.项目 = owner.标题
-        const parents = [...dep.querySelectorAll('input:checked')].map((b) => b.value)
-        if (parents.length) data.前置 = parents
-        if (date.value) data.截止 = date.value
-        if (repeat.value !== '不重复') {
-          data.重复 = repeat.value
-          data.期次 = periodOf(new Date(), repeat.value)
-        }
-        await this.create(data, owner.solo ? null : owner)
-        this.fold(owner, false)
-        this.render()
-        close()
-        new Notice('已加入「' + owner.标题 + '」')
-      })
-    })
+        project.onchange = sync
+        sync()
+        const date = field(p, ui('截止日期（可留空）', 'Due date (optional)'))
+        date.type = 'date'
+        submit(p, ui('加入任务池', 'Add to pool'), async () => {
+          if (!name.value.trim()) throw Error(ui('请填写任务名称', 'Enter a task name.'))
+          let owner = this.owner(project.value)
+          if (!owner) {
+            if (!domain.value.trim() || !group.value.trim())
+              throw Error(ui('请填写领域和项目名称', 'Enter an area and project name.'))
+            owner = {
+              类型: kind.value,
+              标题: group.value.trim(),
+              领域: areaKey(domain.value.trim()),
+              池序: insertRank(this.projects, null, null, false, '池序'),
+            }
+            Object.assign(owner, await this.create(owner))
+          }
+          if (paused(owner)) throw Error(ui('请先恢复这个项目', 'Resume this project first.'))
+          const data = {
+            类型: '任务',
+            标题: name.value,
+            优先级: priority.value,
+            所属: owner.编号,
+            领域: owner.领域,
+            状态: POOL,
+            池序: insertRank(this.childrenOf(owner), null, null, false, '池序'),
+          }
+          if (!owner.solo) data.项目 = owner.标题
+          const parents = [...dep.querySelectorAll('input:checked')].map((b) => b.value)
+          if (parents.length) data.前置 = parents
+          if (date.value) data.截止 = date.value
+          if (repeat.value !== '不重复') {
+            data.重复 = repeat.value
+            data.期次 = periodOf(new Date(), repeat.value)
+          }
+          await this.create(data, owner.solo ? null : owner)
+          this.fold(owner, false)
+          this.render()
+          close()
+          new Notice(ui(`已加入「${owner.标题}」`, `Added to ${owner.标题}`))
+        })
+      },
+    )
   }
   childrenOf(parent) {
     return this.tasks.filter((t) => t.所属 === parent.编号)
   }
   eligible(t) {
     const state = this.state(t)
-    if (paused(this.owner(t.所属))) throw Error('项目暂缓中')
-    if (state.skip || state.why) throw Error(state.why || '当前分支无需办理')
+    if (paused(this.owner(t.所属))) throw Error(ui('项目暂缓中', 'This project is snoozed.'))
+    if (state.skip || state.why)
+      throw Error(state.why || ui('当前分支无需办理', 'This branch is skipped.'))
   }
   queue(name) {
     return this.tasks
@@ -1111,7 +1339,7 @@ class TaskBoard extends BasesView {
       t.状态 === DONE &&
       this.tasks.some((x) => x.状态 === DONE && (list(x.前置).includes(t.编号) || x.条件 === t.编号))
     )
-      throw Error('请先撤回已完成的后续步骤')
+      throw Error(ui('请先撤回已完成的后续步骤', 'Reopen completed dependent steps first.'))
     const rank = to === POOL ? null : insertRank(this.queue(to), t, target, after, '执行序')
     const delta = { 状态: to, 执行序: rank, 完成日: null, 结果: null }
     if (t.状态 === DONE) {
@@ -1122,17 +1350,23 @@ class TaskBoard extends BasesView {
   }
   async schedule(task, to) {
     const t = this.tasks.find((row) => row.编号 === task.编号)
-    if (!t || t.状态 !== task.状态 || t.状态 === DONE) throw Error('任务已更新，请重新选择')
+    if (!t || t.状态 !== task.状态 || t.状态 === DONE)
+      throw Error(ui('任务已更新，请重新选择', 'Task updated. Select it again.'))
     if (t.状态 === to) return
     await this.move(t, to)
     if (this.follow) this.follow.ids = this.follow.ids.filter((id) => id !== t.编号)
-    new Notice(to === POOL ? '已移回领域任务池' : '已加入今日执行 · ' + to, 2200)
+    new Notice(
+      to === POOL
+        ? ui('已移回领域任务池', 'Returned to Projects')
+        : ui('已加入今日执行 · ', 'Added to Today · ') + label(to),
+      2200,
+    )
   }
   pick(to) {
-    dialog(this.app, '从任务池加入「' + to + '」', (p, close) => {
+    dialog(this.app, ui(`从任务池加入「${label(to)}」`, `Add to ${label(to)} from pool`), (p, close) => {
       const search = el(p, 'input', 'tb-search')
       search.type = 'search'
-      search.placeholder = '搜索任务、项目或领域'
+      search.placeholder = ui('搜索任务、项目或领域', 'Search tasks, projects or areas')
       search.setAttribute('aria-label', search.placeholder)
       const results = el(p, 'div', 'tb-options')
       const update = () => {
@@ -1146,11 +1380,13 @@ class TaskBoard extends BasesView {
               t.状态 === POOL &&
               !why &&
               !skip &&
-              [t.领域, t.项目, t.标题].some((v) => v?.toLocaleLowerCase().includes(term))
+              [t.领域, areaLabel(t.领域), t.项目, t.标题].some((v) =>
+                v?.toLocaleLowerCase().includes(term),
+              )
             )
           })
           if (!choices.length) continue
-          el(results, 'div', 'tb-category', project.领域 + ' / ' + project.标题)
+          el(results, 'div', 'tb-category', areaLabel(project.领域) + ' / ' + project.标题)
           for (const t of choices) {
             const b = btn(
               results,
@@ -1171,19 +1407,34 @@ class TaskBoard extends BasesView {
           }
         }
         if (!results.childElementCount)
-          el(results, 'p', '', term ? '没有匹配的可用任务' : '暂时没有可以加入的任务')
+          el(
+            results,
+            'p',
+            '',
+            term
+              ? ui('没有匹配的可用任务', 'No matching tasks available')
+              : ui('暂时没有可以加入的任务', 'No tasks available to add'),
+          )
       }
       search.oninput = update
       update()
-      el(p, 'div', 'tb-category', '仅显示尚未排入今日执行、且前置条件已满足的任务。')
+      el(
+        p,
+        'div',
+        'tb-category',
+        ui(
+          '仅显示尚未排入今日执行、且前置条件已满足的任务。',
+          'Only ready tasks that are not yet in Today appear here.',
+        ),
+      )
     })
   }
   targets(bar) {
     const tray = el(bar, 'div', 'tb-targets')
-    el(tray, 'span', 'tb-invite', '拖到这里加入今日执行')
+    el(tray, 'span', 'tb-invite', ui('拖到这里加入今日执行', 'Drag here to add to Today'))
     for (const name of lanes) {
-      const b = btn(tray, name, () => this.pick(name), '', 'tb-target')
-      b.title = '拖入任务，或点击从任务池挑选'
+      const b = btn(tray, label(name), () => this.pick(name), '', 'tb-target')
+      b.title = ui('拖入任务，或点击从任务池挑选', 'Drop a task here or click to choose from the pool')
       el(b, 'span', 'tb-count', String(this.queue(name).length))
       this.drop(
         b,
@@ -1217,13 +1468,18 @@ class TaskBoard extends BasesView {
     }
     if (!t.选项) return save()
     dialog(this.app, t.标题, (p, close) => {
-      el(p, 'p', '', '选择实际结果后，再解锁对应步骤。')
+      el(
+        p,
+        'p',
+        '',
+        ui('选择实际结果后，再解锁对应步骤。', 'Choose the outcome to unlock the corresponding steps.'),
+      )
       for (const choice of t.选项)
-        submit(p, choice, async () => {
+        submit(p, outcome(t, choice), async () => {
           await save(choice)
           close()
         })
-      btn(p, '还没有结论，放入等待中', async () => {
+      btn(p, ui('还没有结论，放入等待中', 'No result yet. Move to Waiting'), async () => {
         await this.move(t, '等待中')
         close()
       })
@@ -1231,28 +1487,28 @@ class TaskBoard extends BasesView {
   }
   edit(t) {
     dialog(this.app, t.项目 || t.领域, (p, close) => {
-      const name = field(p, '任务名称', null, t.标题)
+      const name = field(p, ui('任务名称', 'Task name'), null, t.标题)
       const priority = field(
         p,
-        '优先级',
-        levels.map((x) => [x, x]),
+        ui('优先级', 'Priority'),
+        levels.map((x) => [x, label(x)]),
         this.priority(t),
       )
-      const date = field(p, '截止日期（可留空）', null, t.截止)
+      const date = field(p, ui('截止日期（可留空）', 'Due date (optional)'), null, t.截止)
       date.type = 'date'
       if (this.ready(t)) {
-        const slider = field(p, '进度', null, String(progress(t)))
+        const slider = field(p, ui('进度', 'Progress'), null, String(progress(t)))
         slider.type = 'range'
         slider.min = 0
         slider.max = 100
         slider.step = 1
         slider.oninput = () => {
-          slider.previousElementSibling.textContent = '进度 · ' + slider.value + '%'
+          slider.previousElementSibling.textContent = ui('进度 · ', 'Progress · ') + slider.value + '%'
         }
         slider.oninput()
       }
-      submit(p, '保存', async () => {
-        if (!name.value.trim()) throw Error('请填写任务名称')
+      submit(p, ui('保存', 'Save'), async () => {
+        if (!name.value.trim()) throw Error(ui('请填写任务名称', 'Enter a task name.'))
         const slider = p.querySelector('input[type=range]')
         const value = Number(slider?.value)
         const delta = { 标题: name.value.trim(), 优先级: priority.value, 截止: date.value || null }
@@ -1261,7 +1517,7 @@ class TaskBoard extends BasesView {
         close()
         if (value === 100) await this.finish(this.tasks.find((x) => x.编号 === t.编号) || t)
       })
-      btn(p, '打开原笔记与参考资料', () => {
+      btn(p, ui('打开原笔记与参考资料', 'Open note and references'), () => {
         close()
         return this.openNote(t)
       })
@@ -1269,7 +1525,7 @@ class TaskBoard extends BasesView {
   }
   async saveLinks(changes, undo = false, message = null) {
     if (!changes.size) return
-    if (this.saving) throw Error('正在保存上一次改动')
+    if (this.saving) throw Error(ui('正在保存上一次改动', 'Still saving the previous change.'))
     const inverse = new Map()
     this.saving = true
     this.root.setAttribute('aria-busy', 'true')
@@ -1285,7 +1541,15 @@ class TaskBoard extends BasesView {
       }
       this.undoLinks = undo || message ? null : new Map([...inverse].reverse())
       const linked = [...changes.values()].some((x) => '前置' in x)
-      new Notice(message || (undo ? '已撤销' : linked ? '已更新前置关系' : '已调整显示顺序'), 2000)
+      new Notice(
+        message ||
+          (undo
+            ? ui('已撤销', 'Change undone')
+            : linked
+              ? ui('已更新前置关系', 'Prerequisites updated')
+              : ui('已调整显示顺序', 'Display order updated')),
+        2000,
+      )
     } catch (err) {
       let failed = false
       for (const [t, delta] of [...inverse].reverse()) {
@@ -1296,7 +1560,12 @@ class TaskBoard extends BasesView {
         }
       }
       if (failed)
-        throw Error('部分笔记同时被修改，请检查「' + changes.keys().next().value.项目 + '」的前置关系')
+        throw Error(
+          ui(
+            `部分笔记同时被修改，请检查「${changes.keys().next().value.项目}」的前置关系`,
+            `Concurrent edits detected. Check prerequisites in ${changes.keys().next().value.项目}.`,
+          ),
+        )
       throw err
     } finally {
       this.saving = false
@@ -1305,8 +1574,10 @@ class TaskBoard extends BasesView {
     }
   }
   setParents(t, ids) {
-    if (t.状态 === DONE || this.state(t)?.skip) throw Error('已结束的步骤不能修改依赖')
-    if (!this.tasks.includes(t)) throw Error('内容已更新，请重新打开前置任务')
+    if (t.状态 === DONE || this.state(t)?.skip)
+      throw Error(ui('已结束的步骤不能修改依赖', 'Cannot edit prerequisites of a finished step.'))
+    if (!this.tasks.includes(t))
+      throw Error(ui('内容已更新，请重新打开前置任务', 'Task updated. Reopen the prerequisites.'))
     if (same(list(t.前置), ids)) return
     const items = this.tasks.filter((x) => x.所属 === t.所属)
     const changes = new Map([[t, { 前置: ids.length ? ids : null }]])
@@ -1318,8 +1589,16 @@ class TaskBoard extends BasesView {
     return this.saveLinks(changes)
   }
   editParents(t) {
-    dialog(this.app, '前置任务 · ' + t.标题, (p, close) => {
-      el(p, 'p', '', '选中的任务都完成后才能开始。取消勾选可解除依赖。')
+    dialog(this.app, ui('前置任务 · ', 'Prerequisites · ') + t.标题, (p, close) => {
+      el(
+        p,
+        'p',
+        '',
+        ui(
+          '选中的任务都完成后才能开始。取消勾选可解除依赖。',
+          'All selected tasks must finish first. Uncheck a task to remove the dependency.',
+        ),
+      )
       const inputs = new Map()
       const current = list(t.前置)
       for (const x of this.tasks.filter(
@@ -1330,10 +1609,10 @@ class TaskBoard extends BasesView {
         box.type = 'checkbox'
         box.checked = current.includes(x.编号) || x.编号 === t.条件
         box.disabled = x.编号 === t.条件
-        el(row, 'span', '', x.标题 + (box.disabled ? '（结果条件）' : ''))
+        el(row, 'span', '', x.标题 + (box.disabled ? ui('（结果条件）', ' (required outcome)') : ''))
         inputs.set(x.编号, box)
       }
-      submit(p, '保存前置', async () => {
+      submit(p, ui('保存前置', 'Save prerequisites'), async () => {
         const ids = current.filter((id) => !inputs.has(id) || inputs.get(id).checked)
         for (const [id, box] of inputs)
           if (box.checked && !box.disabled && !ids.includes(id)) ids.push(id)
@@ -1344,13 +1623,23 @@ class TaskBoard extends BasesView {
   }
   dependencyButton(foot, t) {
     const count = edges(t).length
-    const link = btn(foot, count ? '前置 ' + count : '＋ 前置', () => this.editParents(t), '', 'tb-dep')
-    link.title = '拖另一张卡到这里，让本任务等它完成。点击可编辑前置'
+    const link = btn(
+      foot,
+      count ? ui('前置 ', 'Prerequisites ') + count : ui('＋ 前置', '＋ Prerequisites'),
+      () => this.editParents(t),
+      '',
+      'tb-dep',
+    )
+    link.title = ui(
+      '拖另一张卡到这里，让本任务等它完成。点击可编辑前置',
+      'Drop a card here to require it first. Click to edit prerequisites.',
+    )
     this.drop(
       link,
       (d) => d.kind.startsWith('child-') && d.t !== t,
       (from) => {
-        if (edges(t).includes(from.编号)) return new Notice('已经是前置任务')
+        if (edges(t).includes(from.编号))
+          return new Notice(ui('已经是前置任务', 'Already a prerequisite'))
         return this.setParents(t, [...list(t.前置), from.编号])
       },
     )
@@ -1461,20 +1750,37 @@ class TaskBoard extends BasesView {
         (from, after) => this.move(from, t.状态, t, after),
       )
     }
-    if (!pool) el(e, 'div', 'tb-context', t.领域 + (t.项目 ? '  /  ' + t.项目 : ''))
+    if (!pool) el(e, 'div', 'tb-context', areaLabel(t.领域) + (t.项目 ? '  /  ' + t.项目 : ''))
     const row = el(e, 'div', 'tb-row')
-    if (!done && !why && !skip) btn(row, '完成', () => this.finish(t), 'circle', 'tb-check')
+    if (!done && !why && !skip)
+      btn(row, ui('完成', 'Complete'), () => this.finish(t), 'circle', 'tb-check')
     else setIcon(el(row, 'span', 'tb-symbol'), done ? 'check-circle-2' : skip ? 'minus-circle' : 'lock')
     this.inlineTitle(row, t)
     if (!history && !done && !skip) {
-      const priority = btn(row, this.priority(t), (ev) => this.choosePriority(t, ev), '', 'tb-priority')
-      priority.title = '调整优先级'
+      const priority = btn(
+        row,
+        label(this.priority(t)),
+        (ev) => this.choosePriority(t, ev),
+        '',
+        'tb-priority',
+      )
+      priority.title = ui(
+        '调整优先级 · 只改变颜色，不改变执行顺序',
+        'Change priority · Color only, does not reorder tasks',
+      )
+      priority.setAttribute('aria-label', priorityLabel(this.priority(t)) + ' · ' + priority.title)
     }
     if (!history && !done && !skip && (pool || !why)) {
       const handle = el(row, 'span', 'tb-grip')
       handle.title = pool
-        ? '上下拖动可重排同一条依赖链，拖到另一张卡的「前置」可加依赖'
-        : '拖动调整顺序，拖到「领域任务池」可退回'
+        ? ui(
+            '上下拖动可重排同一条依赖链，拖到另一张卡的「前置」可加依赖',
+            'Drag to reorder a chain or drop on Prerequisites to add a dependency.',
+          )
+        : ui(
+            '拖动调整顺序，拖到「领域任务池」可退回',
+            'Drag to reorder or drop on Projects to return to the pool.',
+          )
       setIcon(handle, 'grip-vertical')
     }
     const foot = el(e, 'div', 'tb-foot')
@@ -1483,27 +1789,32 @@ class TaskBoard extends BasesView {
       const missing = parents.filter((x) => !x || (!this.state(x).done && !this.state(x).skip))
       const text =
         parents.length > 1 && missing.length
-          ? '还差 ' + missing.length + ' / ' + parents.length + ' 项前置'
+          ? ui(
+              `还差 ${missing.length} / ${parents.length} 项前置`,
+              `Waiting on ${missing.length} of ${parents.length} prerequisites`,
+            )
           : why
-      const info = el(foot, 'span', 'tb-why', skip ? '此分支无需办理' : text)
-      info.title = missing.map((x) => x?.标题 || '缺少前置卡').join('、')
+      const info = el(foot, 'span', 'tb-why', skip ? ui('此分支无需办理', 'Branch skipped') : text)
+      info.title = missing
+        .map((x) => x?.标题 || ui('缺少前置卡', 'Missing prerequisite'))
+        .join(ui('、', ', '))
     }
-    if (done && t.结果) el(foot, 'span', '', t.结果)
+    if (done && t.结果) el(foot, 'span', '', outcome(t, t.结果))
     if (!done && t.截止)
-      el(foot, 'span', t.截止 < dateKey(new Date()) ? 'tb-late' : '', '截止 ' + t.截止)
-    if (history) btn(foot, '撤回到任务池', () => this.move(t, POOL), 'undo-2')
+      el(foot, 'span', t.截止 < dateKey(new Date()) ? 'tb-late' : '', ui('截止 ', 'Due ') + t.截止)
+    if (history) btn(foot, ui('撤回到任务池', 'Reopen in pool'), () => this.move(t, POOL), 'undo-2')
     else if (pool) {
       if (!done && !skip && (edges(t).length || this.tasks.some((x) => x !== t && x.所属 === t.所属)))
         this.dependencyButton(foot, t)
       if (!why && !skip && !done && t.状态 === POOL) {
-        btn(foot, '＋ 先做', () => this.schedule(t, '先做'), '', 'tb-now')
-        btn(foot, '＋ 接下来', () => this.schedule(t, '接下来'), '', 'tb-next')
+        btn(foot, ui('＋ 先做', '＋ Now'), () => this.schedule(t, '先做'), '', 'tb-now')
+        btn(foot, ui('＋ 接下来', '＋ Next'), () => this.schedule(t, '接下来'), '', 'tb-next')
       } else if (lanes.includes(t.状态)) {
-        el(foot, 'span', 'tb-state', '今日 · ' + t.状态)
+        el(foot, 'span', 'tb-state', ui('今日 · ', 'Today · ') + label(t.状态))
         if (!why && !skip && t.状态 !== '先做')
-          btn(foot, '转为先做', () => this.schedule(t, '先做'), '', 'tb-next')
-        btn(foot, '移回任务池', () => this.schedule(t, POOL), 'undo-2')
-      } else if (done) el(foot, 'span', 'tb-state', DONE)
+          btn(foot, ui('转为先做', 'Move to Now'), () => this.schedule(t, '先做'), '', 'tb-next')
+        btn(foot, ui('移回任务池', 'Return to pool'), () => this.schedule(t, POOL), 'undo-2')
+      } else if (done) el(foot, 'span', 'tb-state', label(DONE))
     }
     if (!foot.childElementCount) foot.remove()
     if (!history && !done && !skip) this.taskMeter(e, t, !why)
@@ -1514,7 +1825,14 @@ class TaskBoard extends BasesView {
       const q = this.queue(name)
       const lane = el(columns, 'section', 'tb-lane')
       const head = el(lane, 'div', 'tb-head')
-      el(head, 'strong', '', name)
+      const heading = el(head, 'strong', '', label(name))
+      const hint = [
+        ui('手头这一件，建议放 1 件', 'Your current focus. Aim for one task.'),
+        ui('按拖动顺序排队，建议放 3 件', 'Your queue in drag order. Aim for three tasks.'),
+        ui('等回复或外部条件就绪', 'Waiting for a reply or an external condition.'),
+      ][i]
+      head.title = hint
+      heading.setAttribute('aria-label', label(name) + ' · ' + hint)
       el(head, 'span', 'tb-count', String(q.length) + (i < 2 ? ' / ' + [1, 3][i] : ''))
       this.drop(
         lane,
@@ -1522,15 +1840,37 @@ class TaskBoard extends BasesView {
         (t) => this.move(t, name),
       )
       q.forEach((t) => this.card(lane, t, 'queue'))
-      if (!q.length) el(lane, 'div', 'tb-empty', i === 2 ? '等待回复的任务拖到这里' : '把任务拖到这里')
-      btn(lane, '＋ 从任务池添加', () => this.pick(name), '', 'tb-pick')
+      if (!q.length)
+        el(
+          lane,
+          'div',
+          'tb-empty',
+          i === 2
+            ? ui('等待回复的任务拖到这里', 'Drop tasks awaiting a reply here')
+            : ui('把任务拖到这里', 'Drop tasks here'),
+        )
+      btn(lane, ui('＋ 从任务池添加', '＋ Add from pool'), () => this.pick(name), '', 'tb-pick')
     })
   }
   pool(p) {
     const hint = el(p.querySelector('.tb-bar'), 'div', 'tb-order-tip')
-    el(hint, 'span', '', '同一条依赖链可上下换序。把 A 拖到 B 的「前置」，B 就要等 A 完成。')
+    el(
+      hint,
+      'span',
+      '',
+      ui(
+        '同一条依赖链可上下换序。把 A 拖到 B 的「前置」，B 就要等 A 完成。',
+        'Drag to reorder a chain. Drop A on the Prerequisites button of B to make B wait for A.',
+      ),
+    )
     if (this.undoLinks)
-      btn(hint, '撤销上次调整', () => this.saveLinks(this.undoLinks, true), '', 'tb-undo')
+      btn(
+        hint,
+        ui('撤销上次调整', 'Undo last change'),
+        () => this.saveLinks(this.undoLinks, true),
+        '',
+        'tb-undo',
+      )
     const columns = el(p, 'div', 'tb-columns tb-areas')
     for (const area of this.domains) {
       const groups = this.projects
@@ -1542,8 +1882,13 @@ class TaskBoard extends BasesView {
       const lane = el(columns, 'section', 'tb-lane')
       lane.style.setProperty('--area', colors[Math.max(0, areas.indexOf(area))])
       const heading = el(lane, 'div', 'tb-head')
-      el(heading, 'strong', '', area)
-      btn(heading, '新增独立任务或项目', () => this.add(null, area), 'plus')
+      el(heading, 'strong', '', areaLabel(area))
+      btn(
+        heading,
+        ui('新增独立任务或项目', 'Add a standalone task or project'),
+        () => this.add(null, area),
+        'plus',
+      )
       lane.tbOwner = solo
       this.drop(
         lane,
@@ -1570,19 +1915,21 @@ class TaskBoard extends BasesView {
         if (paused(group)) {
           box.classList.add('tb-paused')
           el(head, 'strong', '', group.标题)
-          btn(head, '恢复', () => this.pauseProject(group, null))
+          btn(head, ui('恢复', 'Resume'), () => this.pauseProject(group, null))
           el(
             box,
             'div',
             'tb-summary',
-            group.暂缓至 === FOREVER ? '无限期暂缓' : '暂缓至 ' + group.暂缓至,
+            group.暂缓至 === FOREVER
+              ? ui('无限期暂缓', 'Snoozed indefinitely')
+              : ui('暂缓至 ', 'Snoozed until ') + group.暂缓至,
           )
           continue
         }
         const collapsed = this.folded.has(group.编号)
         btn(
           head,
-          collapsed ? '展开' : '收起',
+          collapsed ? ui('展开', 'Expand') : ui('收起', 'Collapse'),
           () => {
             this.fold(group, !collapsed)
             this.render()
@@ -1590,8 +1937,19 @@ class TaskBoard extends BasesView {
           collapsed ? 'chevron-right' : 'chevron-down',
         )
         btn(head, group.标题, () => this.openNote(group), '', 'tb-title')
-        el(head, 'span', 'tb-count', group.类型 === '项目' ? num + '/' + valid.length : group.类型)
-        btn(head, '项目设置', (ev) => this.projectMenu(group, ev), 'ellipsis', 'tb-gear')
+        el(
+          head,
+          'span',
+          'tb-count',
+          group.类型 === '项目' ? num + '/' + valid.length : label(group.类型),
+        )
+        btn(
+          head,
+          ui('项目设置', 'Project settings'),
+          (ev) => this.projectMenu(group, ev),
+          'ellipsis',
+          'tb-gear',
+        )
         if (group.类型 === '项目') this.projectMeter(box, valid)
         if (collapsed) {
           this.preview(box, group, valid, num)
@@ -1618,10 +1976,10 @@ class TaskBoard extends BasesView {
           btn(
             box,
             show
-              ? '收起已结束步骤'
-              : '已完成 ' +
+              ? ui('收起已结束步骤', 'Hide finished steps')
+              : ui('已完成 ', 'Completed ') +
                   num +
-                  (past.length > num ? ' · 无需办理 ' + (past.length - num) : '') +
+                  (past.length > num ? ui(' · 无需办理 ', ' · Skipped ') + (past.length - num) : '') +
                   '  ›',
             () => {
               if (show) this.showPast.delete(group.编号)
@@ -1631,10 +1989,19 @@ class TaskBoard extends BasesView {
             '',
             'tb-past',
           )
-        if (group.步骤模板) btn(box, '＋ 按模板新建一次', () => this.startRun(group), '', 'tb-more')
+        if (group.步骤模板)
+          btn(
+            box,
+            ui('＋ 按模板新建一次', '＋ Start from template'),
+            () => this.startRun(group),
+            '',
+            'tb-more',
+          )
         btn(
           box,
-          group.类型 === '持续' && !group.步骤模板 ? '＋ 新一次' : '＋ 子任务',
+          group.类型 === '持续' && !group.步骤模板
+            ? ui('＋ 新一次', '＋ New run')
+            : ui('＋ 子任务', '＋ Subtask'),
           () => this.add(group),
           '',
           'tb-more',
@@ -1645,11 +2012,12 @@ class TaskBoard extends BasesView {
   history(p) {
     const completed = this.tasks.filter((t) => this.state(t).done)
     completed.sort((a, b) => String(b.完成日 || '').localeCompare(String(a.完成日 || '')))
-    if (!completed.length) el(p, 'div', 'tb-empty', '完成的任务会留在这里')
+    if (!completed.length)
+      el(p, 'div', 'tb-empty', ui('完成的任务会留在这里', 'Completed tasks appear here'))
     const wrap = el(p, 'div', 'tb-history')
     let last
     for (const t of completed) {
-      const date = t.完成日 || '完成日期未记录'
+      const date = t.完成日 || ui('完成日期未记录', 'Completion date unknown')
       if (date !== last) el(wrap, 'strong', 'tb-phase', date)
       last = date
       this.card(wrap, t, 'history')
@@ -1665,31 +2033,36 @@ class TaskBoard extends BasesView {
     this.endDrag()
     const bar = el(this.root, 'div', 'tb-bar')
     const nav = el(bar, 'div', 'tb-nav')
-    ;['今日执行', '领域任务池', '完成记录'].forEach((label, i) => {
-      const b = btn(nav, label, () => {
-        this.tab = i
-        this.render(true)
-      })
-      b.setAttribute('aria-pressed', String(this.tab === i))
-      if (i === 0 && this.tab === 1) {
-        b.classList.add('tb-today')
-        b.title = '点击查看今日执行，拖入卡片加入「先做」'
-        this.drop(
-          b,
-          (d) => this.canSchedule(d) && d.t.状态 !== '先做',
-          (t) => this.schedule(t, '先做'),
-        )
-      }
-      if (i === 1 && this.tab === 0) {
-        b.classList.add('tb-return')
-        this.drop(
-          b,
-          (d) => d.kind === 'queue',
-          (t) => this.schedule(t, POOL),
-        )
-      }
-    })
-    btn(nav, '新增任务', () => this.add(), 'plus', 'tb-add')
+    ;[ui('今日执行', 'Today'), ui('领域任务池', 'Projects'), ui('完成记录', 'History')].forEach(
+      (label, i) => {
+        const b = btn(nav, label, () => {
+          this.tab = i
+          this.render(true)
+        })
+        b.setAttribute('aria-pressed', String(this.tab === i))
+        if (i === 0 && this.tab === 1) {
+          b.classList.add('tb-today')
+          b.title = ui(
+            '点击查看今日执行，拖入卡片加入「先做」',
+            'Click to view Today or drop a task here to add it to Now.',
+          )
+          this.drop(
+            b,
+            (d) => this.canSchedule(d) && d.t.状态 !== '先做',
+            (t) => this.schedule(t, '先做'),
+          )
+        }
+        if (i === 1 && this.tab === 0) {
+          b.classList.add('tb-return')
+          this.drop(
+            b,
+            (d) => d.kind === 'queue',
+            (t) => this.schedule(t, POOL),
+          )
+        }
+      },
+    )
+    btn(nav, ui('新增任务', 'New task'), () => this.add(), 'plus', 'tb-add')
     if (this.tab !== 2) this.capture(bar)
     this.nextSteps(bar)
     if (this.tab === 0) this.execution(this.root)
@@ -1712,8 +2085,13 @@ module.exports = class extends Plugin {
       try {
         await checkCycles(this.app)
       } catch (e) {
-        console.error('检查周期任务失败', e)
-        new Notice('检查周期任务失败，请查看任务卡设置')
+        console.error(ui('检查周期任务失败', 'Recurring task check failed'), e)
+        new Notice(
+          ui(
+            '检查周期任务失败，请查看任务卡设置',
+            'Could not check recurring tasks. Review the task settings.',
+          ),
+        )
       } finally {
         busy = false
       }
@@ -1722,11 +2100,11 @@ module.exports = class extends Plugin {
     this.registerInterval(window.setInterval(refresh, 5 * 60 * 1000))
     this.addCommand({
       id: 'open-task-board',
-      name: 'Open or create task board / 打开或创建任务看板',
+      name: ui('打开或创建任务看板', 'Open or create task board'),
       callback: run(() => openBoard(this.app)),
     })
     this.registerBasesView(TYPE, {
-      name: '个人任务看板',
+      name: ui('个人任务看板', 'Personal Task Board'),
       icon: 'lucide-columns-3',
       factory: (controller, el) => new TaskBoard(controller, el),
     })

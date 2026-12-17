@@ -1,6 +1,6 @@
 {
   "name": "obsidian-personal-task-board",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "description": "Dependency-aware drag-and-drop task management for Obsidian Bases",
   "scripts": {

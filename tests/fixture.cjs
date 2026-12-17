@@ -7,7 +7,7 @@ const base = 'TaskBoard/Board.base'
 const cards = 'TaskBoard/Cards'
 const examples = join(__dirname, '../examples')
 const pluginSource = readFileSync(join(__dirname, '../main.js'), 'utf8')
-function fixture({ blank = false } = {}) {
+function fixture({ blank = false, language = 'zh' } = {}) {
   const { window } = new JSDOM('<main></main>')
   const root = window.document.querySelector('main')
   const files = new Map()
@@ -15,6 +15,7 @@ function fixture({ blank = false } = {}) {
   const store = new Map()
   let factory, command, board, opened, openDialog
   const notices = []
+  let commandName, viewName, menu, dialogTitle
   function refresh() {
     if (!board) return
     board.data = {
@@ -80,15 +81,46 @@ function fixture({ blank = false } = {}) {
     }
   }
   const obsidian = {
+    getLanguage: () => language,
+    Menu: class {
+      items = []
+      addSeparator() {}
+      addItem(setup) {
+        const item = {
+          setTitle(text) {
+            this.title = text
+            return this
+          },
+          setIcon() {
+            return this
+          },
+          setChecked(flag) {
+            this.checked = flag
+            return this
+          },
+          onClick(fn) {
+            this.click = fn
+            return this
+          },
+        }
+        setup(item)
+        this.items.push(item)
+      }
+      showAtMouseEvent() {
+        menu = this.items
+      }
+    },
     Plugin: class {
       app = app
       registerInterval(id) {
         window.clearInterval(id)
       }
       registerBasesView(type, options) {
+        viewName = options.name
         factory = options.factory
       }
       addCommand(options) {
+        commandName = options.name
         command = options.callback
       }
     },
@@ -104,6 +136,7 @@ function fixture({ blank = false } = {}) {
       titleEl = window.document.createElement('div')
       contentEl = window.document.createElement('div')
       open() {
+        dialogTitle = this.titleEl.textContent
         openDialog = this.contentEl
       }
       close() {
@@ -151,6 +184,18 @@ function fixture({ blank = false } = {}) {
     notices,
     refresh,
     base,
+    commandName,
+    viewName,
+    get menu() {
+      return menu
+    },
+    get dialogTitle() {
+      return dialogTitle
+    },
+    setLanguage(value) {
+      language = value
+      refresh()
+    },
     get opened() {
       return opened
     },
