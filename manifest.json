@@ -1,7 +1,7 @@
 {
   "id": "personal-task-board",
   "name": "Personal Task Board",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "minAppVersion": "1.10.0",
   "description": "Drag tasks into a daily queue, track progress and manage dependencies in Bases. Follows Obsidian’s language for Chinese and English.",
   "author": "LogicTortoise",

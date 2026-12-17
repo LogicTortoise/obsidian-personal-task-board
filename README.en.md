@@ -22,15 +22,15 @@ After changing the language in Obsidian, reload when prompted. The board, comman
 
 ## Today and priority
 
-**Now** is your current focus. Aim for one task. **Next** is your hand-ordered queue. Start with three tasks. **Waiting** holds work that needs a reply or an external condition. These counts are suggestions. You choose what to start when you finish a task.
+**In progress** is your current focus. Aim for one task. Drag tasks in **Queued** into the order you plan to tackle them. Start with three. **Waiting** holds work that needs a reply or an external condition. These counts are suggestions. You choose what to start when you finish a task.
 
-**Priority is an optional color marker for importance.** Lighting may be a high priority, but the venue is closed. Leave the card in Waiting and proofread a label now. Changing priority never reorders the queue, and dragging never changes priority.
+**Priority is an optional color marker for importance.** Click the priority badge in Projects to change it. Today shows only the color. You can still right-click a card to change its priority. Lighting may be a high priority, but the venue is closed. Leave the card in Waiting and proofread a label now. Changing priority never reorders the queue, and dragging never changes priority.
 
 ## What dragging changes
 
 | Action | Result |
 | --- | --- |
-| Drag a card from Projects to Now, Next or Waiting | Schedule the task while keeping its place in its project |
+| Drag a card from Projects to In progress, Queued or Waiting | Schedule the task while keeping its place in its project |
 | Drag up, down or across in Today | Reorder the queue or change lanes. Drop on the Projects tab to unschedule |
 | Reorder a linear chain inside a project | Update prerequisites. Reordering parallel cards changes display order only |
 | Drop A on B's Prerequisites button | B waits for A. Repeat to add more prerequisites, or click the button to remove one |
@@ -39,7 +39,7 @@ After changing the language in Obsidian, reload when prompted. The board, comman
 
 ![Projects view with progress and parallel next steps on collapsed projects](docs/projects-en.png)
 
-Projects start collapsed. Use the chevron to expand one or the **…** menu to snooze it or set up a template. Pink, apricot, mint and lavender indicate high, medium, low and unset priority. When a task unlocks more steps, you can add them to Next or leave them in the pool. **History** shows completion history.
+Projects start collapsed. Use the chevron to expand one or the **…** menu to snooze it or set up a template. Pink, apricot, mint and lavender indicate high, medium, low and unset priority. When a task unlocks more steps, you can add them to Queued or leave them in the pool. **History** shows completion history.
 
 ## Four scenarios to try
 
@@ -48,7 +48,7 @@ Projects start collapsed. Use the chevron to expand one or the **…** menu to s
 | [Lunar museum](examples/TaskBoard/Cards/rehearsal.md) | The case is ready. Finish the label and lighting tasks in either order | The rehearsal unlocks once all three are done |
 | [Cloud post office](examples/TaskBoard/Cards/flight.md) | Finish the test flight and choose 顺利降落 (landed safely) | Stamp the letter, skip the ballast adjustment and archive the flight log |
 | [Lantern workshop](examples/TaskBoard/Cards/lantern.md) | From **…**, select **Start from template** and name a run | Draw a pattern and choose paper in parallel. Assembly waits for both. The final step is optional |
-| [Robot badge](examples/TaskBoard/Cards/badge.md) | Drag the standalone inbox task directly to Now | Work can start without creating a project |
+| [Robot badge](examples/TaskBoard/Cards/badge.md) | Drag the standalone inbox task directly to In progress | Work can start without creating a project |
 
 The sample task titles and outcomes are written in Chinese and stay in Chinese in both interfaces. The previews use the plugin's view code with fictional data in a local renderer. Icons, spacing and fonts may differ in your theme.
 
@@ -73,7 +73,7 @@ Right-click a card and select **Open task note**. Edit its body or properties, t
 ```
 
 - Keep the unique string ID (`编号`) stable when editing a title (`标题`). Project types are `项目` and `持续`. The owner field (`所属`) points to a project ID. Standalone cards use `solo:` followed by their area name.
-- Status (`状态`) accepts `任务池` (pool), `先做` (now), `接下来` (next), `等待中` (waiting) or `已完成` (done). Project order (`池序`) and execution order (`执行序`) are independent ascending numbers.
+- Status (`状态`) accepts `任务池` (pool), `先做` (In progress), `接下来` (Queued), `等待中` (waiting) or `已完成` (done). Project order (`池序`) and execution order (`执行序`) are independent ascending numbers.
 - `前置: [labels, lights, meteor]` requires all three prerequisites. Conditional paths also check the result of a decision. Use the board for completion, undo and dependency edits so the related fields stay consistent.
 
 Try this prompt with an assistant you have authorized to edit local files.

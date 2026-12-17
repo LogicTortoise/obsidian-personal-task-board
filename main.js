@@ -18,8 +18,6 @@ function ui(zh, en) {
 }
 const labels = new Map(
   Object.entries({
-    先做: 'Now',
-    接下来: 'Next',
     等待中: 'Waiting',
     已完成: 'Completed',
     高: 'High',
@@ -40,6 +38,8 @@ const labels = new Map(
   }),
 )
 function label(key) {
+  if (key === DOING) return ui('正在做', 'In progress')
+  if (key === QUEUED) return ui('待执行', 'Queued')
   return ui(key, labels.get(key) ?? key)
 }
 function priorityLabel(key) {
@@ -106,7 +106,10 @@ async function openBoard(app) {
 }
 const POOL = '任务池',
   DONE = '已完成',
-  lanes = ['先做', '接下来', '等待中']
+  // Persisted status keys are independent of the visible lane names.
+  DOING = '先做',
+  QUEUED = '接下来',
+  lanes = [DOING, QUEUED, '等待中']
 const levels = ['高', '中', '低', '未设']
 const INBOX = '收集箱',
   FOLDS = 'personal-task-board.folds'
@@ -946,6 +949,7 @@ class TaskBoard extends BasesView {
       input.focus()
       input.select()
     }
+    return title
   }
   relocateDialog(t) {
     dialog(this.app, ui('移动到项目或领域', 'Move to project or area'), (p, close) => {
@@ -1171,9 +1175,9 @@ class TaskBoard extends BasesView {
       el(row, 'span', '', t.标题)
       btn(
         row,
-        ui('加入接下来', 'Add to Next'),
+        ui('加入', 'Add to ') + label(QUEUED),
         async () => {
-          await this.schedule(t, '接下来')
+          await this.schedule(t, QUEUED)
         },
         '',
         'tb-next',
@@ -1755,8 +1759,9 @@ class TaskBoard extends BasesView {
     if (!done && !why && !skip)
       btn(row, ui('完成', 'Complete'), () => this.finish(t), 'circle', 'tb-check')
     else setIcon(el(row, 'span', 'tb-symbol'), done ? 'check-circle-2' : skip ? 'minus-circle' : 'lock')
-    this.inlineTitle(row, t)
-    if (!history && !done && !skip) {
+    const title = this.inlineTitle(row, t)
+    if (mode === 'queue') title.setAttribute('aria-description', priorityLabel(this.priority(t)))
+    if (pool && !done && !skip) {
       const priority = btn(
         row,
         label(this.priority(t)),
@@ -1807,12 +1812,12 @@ class TaskBoard extends BasesView {
       if (!done && !skip && (edges(t).length || this.tasks.some((x) => x !== t && x.所属 === t.所属)))
         this.dependencyButton(foot, t)
       if (!why && !skip && !done && t.状态 === POOL) {
-        btn(foot, ui('＋ 先做', '＋ Now'), () => this.schedule(t, '先做'), '', 'tb-now')
-        btn(foot, ui('＋ 接下来', '＋ Next'), () => this.schedule(t, '接下来'), '', 'tb-next')
+        btn(foot, '＋ ' + label(DOING), () => this.schedule(t, DOING), '', 'tb-now')
+        btn(foot, '＋ ' + label(QUEUED), () => this.schedule(t, QUEUED), '', 'tb-next')
       } else if (lanes.includes(t.状态)) {
         el(foot, 'span', 'tb-state', ui('今日 · ', 'Today · ') + label(t.状态))
-        if (!why && !skip && t.状态 !== '先做')
-          btn(foot, ui('转为先做', 'Move to Now'), () => this.schedule(t, '先做'), '', 'tb-next')
+        if (!why && !skip && t.状态 !== DOING)
+          btn(foot, ui('转为', 'Move to ') + label(DOING), () => this.schedule(t, DOING), '', 'tb-next')
         btn(foot, ui('移回任务池', 'Return to pool'), () => this.schedule(t, POOL), 'undo-2')
       } else if (done) el(foot, 'span', 'tb-state', label(DONE))
     }
@@ -2034,8 +2039,8 @@ class TaskBoard extends BasesView {
     const bar = el(this.root, 'div', 'tb-bar')
     const nav = el(bar, 'div', 'tb-nav')
     ;[ui('今日执行', 'Today'), ui('领域任务池', 'Projects'), ui('完成记录', 'History')].forEach(
-      (label, i) => {
-        const b = btn(nav, label, () => {
+      (tabLabel, i) => {
+        const b = btn(nav, tabLabel, () => {
           this.tab = i
           this.render(true)
         })
@@ -2043,13 +2048,13 @@ class TaskBoard extends BasesView {
         if (i === 0 && this.tab === 1) {
           b.classList.add('tb-today')
           b.title = ui(
-            '点击查看今日执行，拖入卡片加入「先做」',
-            'Click to view Today or drop a task here to add it to Now.',
+            `点击查看今日执行，拖入卡片加入「${label(DOING)}」`,
+            `Click to view Today or drop a task here to add it to ${label(DOING)}.`,
           )
           this.drop(
             b,
-            (d) => this.canSchedule(d) && d.t.状态 !== '先做',
-            (t) => this.schedule(t, '先做'),
+            (d) => this.canSchedule(d) && d.t.状态 !== DOING,
+            (t) => this.schedule(t, DOING),
           )
         }
         if (i === 1 && this.tab === 0) {

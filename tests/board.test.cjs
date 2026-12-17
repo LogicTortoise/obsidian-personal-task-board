@@ -98,16 +98,16 @@ test('Obsidian language controls the board and commands, leaving all notes untou
   const lanes = () => [...f.root.querySelectorAll('.tb-head strong')].map((e) => e.textContent)
   assert.equal(f.viewName, 'Personal Task Board')
   assert.equal(f.commandName, 'Open or create task board')
-  assert.deepEqual(lanes(), ['Now', 'Next', 'Waiting'])
+  assert.deepEqual(lanes(), ['In progress', 'Queued', 'Waiting'])
   assert.match(f.root.textContent, /校对月海展签/)
   assert.match(f.root.querySelector('.tb-capture input').placeholder, /Inbox/)
   assert.match(f.root.querySelector('.tb-slider').getAttribute('aria-label'), /Adjust progress/)
   for (const lang of ['zh', 'zh-TW', 'zh_CN']) {
     f.setLanguage(lang)
-    assert.deepEqual(lanes(), ['先做', '接下来', '等待中'])
+    assert.deepEqual(lanes(), ['正在做', '待执行', '等待中'])
   }
   f.setLanguage('fr')
-  assert.deepEqual(lanes(), ['Now', 'Next', 'Waiting'])
+  assert.deepEqual(lanes(), ['In progress', 'Queued', 'Waiting'])
   assert.deepEqual(f.files, saved)
   const empty = setup(t, { language: 'en', blank: true })
   await empty.command()
@@ -137,7 +137,7 @@ test('priority changes color without moving tasks, and scheduling preserves prio
   await board.schedule(task('paper'), '先做')
   assert.equal(task('paper').优先级, '高')
   assert.equal(task('paper').状态, '先做')
-  assert.match(f.notices.at(-1), /Added to Today · Now/)
+  assert.match(f.notices.at(-1), /Added to Today · In progress/)
   f.setLanguage('zh')
   assert.equal(board.queue('先做').at(-1).编号, 'paper')
   assert.equal(task('paper').进度, 25)
@@ -161,7 +161,7 @@ test('English task forms show translated choices and write stable property value
   assert.equal(card.优先级, '中')
   assert.match(f.files.get(card.file.path), /Back to board/)
   f.board.pick('接下来')
-  assert.match(f.dialogTitle, /Next/)
+  assert.match(f.dialogTitle, /Queued/)
   const search = f.dialog.querySelector('input')
   search.value = 'Inbox'
   search.oninput()
@@ -182,7 +182,7 @@ test('localized dialogs, menus and validation preserve custom outcomes and finis
   board.render()
   assert.match(f.root.textContent, /Waiting on 2 of 3 prerequisites/)
   assert.match(f.root.textContent, /Completed/)
-  assert.doesNotMatch(f.root.textContent, /已完成|先做|接下来|等待中|前置|未设/)
+  assert.doesNotMatch(f.root.textContent, /已完成|正在做|待执行|等待中|前置|未设/)
   const ev = { target: f.root, preventDefault() {}, stopPropagation() {} }
   board.context(task('paper'), ev)
   assert.ok(f.menu.some((x) => x.title === 'Open task note'))
@@ -208,4 +208,47 @@ test('generated template choices translate but their dependency keys stay stable
   f.setLanguage('zh')
   assert.equal(f.task(decision.编号).结果, '继续下一步')
   assert.ok(board.ready(f.task(last.编号)))
+})
+
+test('Today keeps priority colors and accessible descriptions, Projects keeps editable badges', async (t) => {
+  const f = setup(t)
+  const { root, board } = f
+  const cards = () => [...root.querySelectorAll('.tb-card')]
+  assert.deepEqual(
+    cards().map((card) => card.dataset.priority),
+    ['高', '中', '低', '中'],
+  )
+  assert.equal(root.querySelector('.tb-priority'), null)
+  assert.equal(root.querySelector('.tb-card .tb-title').getAttribute('aria-description'), '高优先级')
+  const first = cards()[0]
+  first.dispatchEvent(new f.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+  await f.menu.find((item) => item.title === '低优先级').click()
+  assert.equal(cards()[0].dataset.priority, '低')
+  assert.equal(root.querySelector('.tb-priority'), null)
+  board.tab = 1
+  board.folded.clear()
+  board.render()
+  assert.deepEqual(
+    [...root.querySelectorAll('.tb-target')].map((b) => b.getAttribute('aria-label')),
+    ['正在做', '待执行', '等待中'],
+  )
+  assert.match(root.querySelector('.tb-today').title, /正在做/)
+  assert.equal(root.querySelector('.tb-now').textContent, '＋ 正在做')
+  assert.equal(root.querySelector('.tb-next').textContent, '＋ 待执行')
+  assert.match(root.textContent, /今日 · 正在做/)
+  assert.doesNotMatch(root.textContent, /先做|接下来/)
+  const badge = root.querySelector('.tb-card .tb-priority')
+  await badge.onclick({})
+  await f.menu.find((item) => item.title === '高优先级').click()
+  assert.equal(f.task('badge').优先级, '高')
+  f.setLanguage('en')
+  assert.equal(root.querySelector('.tb-now').textContent, '＋ In progress')
+  assert.equal(root.querySelector('.tb-next').textContent, '＋ Queued')
+  await root.querySelector('.tb-next').onclick()
+  assert.equal(f.task('badge').状态, '接下来')
+  assert.match(f.notices.at(-1), /Today · Queued/)
+  board.tab = 0
+  board.render()
+  assert.equal(root.querySelector('.tb-priority'), null)
+  assert.equal(board.queue('接下来').at(-1).优先级, '高')
 })
