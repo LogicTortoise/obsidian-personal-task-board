@@ -1,0 +1,10 @@
+{
+  "id": "personal-task-board",
+  "name": "Personal Task Board",
+  "version": "1.5.0",
+  "minAppVersion": "1.10.0",
+  "description": "Plan across projects, drag tasks into a daily queue and manage dependencies in Bases. Chinese interface.",
+  "author": "LogicTortoise",
+  "authorUrl": "https://github.com/LogicTortoise",
+  "isDesktopOnly": false
+}

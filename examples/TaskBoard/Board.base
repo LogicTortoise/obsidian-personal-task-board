@@ -1,0 +1,27 @@
+filters:
+  and:
+    - file.inFolder("TaskBoard/Cards")
+    - file.ext == "md"
+views:
+  - type: personal-task-board
+    name: 任务看板
+  - type: table
+    name: 全部任务
+    filters:
+      and:
+        - note.类型 == "任务"
+    order:
+      - file.name
+      - 标题
+      - 优先级
+      - 进度
+      - 领域
+      - 项目
+      - 状态
+      - 前置
+      - 截止
+      - 完成日
+      - 编号
+    sort:
+      - property: 执行序
+        direction: ASC
